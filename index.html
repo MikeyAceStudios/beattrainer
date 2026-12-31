@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Beat Trainer</title>
+<style>
+body{margin:0;background:#111218;color:#eee;font:15px system-ui,sans-serif;text-align:center}
+.bar{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;align-items:center;padding:8px}
+select,button{font:inherit;padding:6px 12px;border-radius:8px;border:1px solid #444;background:#232532;color:#eee}
+canvas{display:block;margin:0 auto;background:#181a24;border-radius:12px;width:min(96vw,44vh,400px);height:auto;touch-action:manipulation}
+body{padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}input[type=range]{width:110px;vertical-align:middle}
+#msg{min-height:22px;color:#ffd166;padding:4px}
+</style></head><body>
+<div class="bar"><select id="mode"><option value="drums">Drum kit</option><option value="pads">KeyLab pads</option></select>
+<select id="lesson"></select>
+<label>Tempo <input id="bpm" type="range" min="50" max="140" value="70"> <span id="bpmv">70</span></label></div>
+<div class="bar"><button id="go">Start</button><button id="learn">Set up pads</button>
+<label><input id="loop" type="checkbox"> Loop</label>
+<label>Timing offset <input id="off" type="range" min="0" max="150" value="0"> <span id="offv">0</span> ms</label></div>
+<div id="msg">Connecting to MIDI…</div>
+<canvas id="c" width="400" height="560"></canvas>
+<p>No kit connected? Tap a lane or use keys A S D F G.</p>
+<script>
+const $=id=>document.getElementById(id);
+const SETS={
+ drums:{lanes:['Hat','Snare','Tom','Crash','Kick'],colors:['#ffd166','#ef476f','#06d6a0','#c77dff','#118ab2'],
+  def:{42:0,46:0,44:0,22:0,26:0,38:1,40:1,37:1,48:2,45:2,43:2,47:2,50:2,41:2,49:3,57:3,55:3,52:3,36:4,35:4}},
+ pads:{lanes:['Kick','Snare','Clap','Hat'],colors:['#118ab2','#ef476f','#06d6a0','#ffd166'],def:{36:0,37:1,38:2,39:3}}};
+// Each string is one bar of sixteenth notes
+const x='x...x...x...x...', e='x.x.x.x.x.x.x.x.', none='................';
+const LESSONS={
+ drums:[
+  ['1. Steady kick and snare',{4:'x.......x.......',1:'....x.......x...'}],
+  ['2. First rock beat',{0:e,1:'....x.......x...',4:'x.......x.......'}],
+  ['3. Busier kick',{0:e,1:'....x.......x...',4:'x.......x.x.....'}],
+  ['4. Four on the floor',{0:'..x...x...x...x.',1:'....x.......x...',4:x}],
+  ['5. Beat with a fill',{0:'x.x.x.x.........',1:'....x...xx......',2:'..........xxxx..',3:'..............x.',4:'x.......x.....x.'}]],
+ pads:[
+  ['1. Kick and snare',{0:'x.......x.......',1:'....x.......x...'}],
+  ['2. Add hats',{0:'x.......x.......',1:'....x.......x...',3:e}],
+  ['3. Claps',{0:x,2:'....x.......x...',3:'..x...x...x...x.'}],
+  ['4. Syncopation',{0:'x.....x...x.....',1:'....x.......x...',3:e}],
+  ['5. Fill',{0:'x.......x.......',1:'....x.......x.xx',2:'..........xx....',3:'x.x.x.x.x.......'}]]};
+const store={get(k){try{return JSON.parse(localStorage.getItem(k))}catch{return null}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+let mode='drums',notes=[],running=false,start=0,end=0,learning=-1,temp={},flash=[],stats,streak=0,ac,timer,clicks=[];
+const set=()=>SETS[mode], map=()=>store.get('map_'+mode)||set().def, say=t=>$('msg').textContent=t;
+function fill(){ $('lesson').innerHTML=LESSONS[mode].map((l,i)=>`<option value="${i}">${l[0]}</option>`).join('') }
+function audio(){ac=ac||new AudioContext();ac.resume()}
+function click(perf,hi){const t=Math.max(ac.currentTime,ac.currentTime+(perf-performance.now())/1000),o=ac.createOscillator(),g=ac.createGain();
+ o.frequency.value=hi?1500:1000;g.gain.setValueAtTime(.25,t);g.gain.exponentialRampToValueAtTime(.001,t+.05);o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.06)}
+function begin(){
+ audio();learning=-1;const beat=60000/+$('bpm').value,step=beat/4,pat=LESSONS[mode][$('lesson').value][1];
+ start=performance.now()+beat*4+300;notes=[];
+ for(let bar=0;bar<4;bar++)for(const [lane,s] of Object.entries(pat))[...s].forEach((c,i)=>{if(c==='x')notes.push({lane:+lane,t:start+(bar*16+i)*step})});
+ end=start+64*step;clicks=[];for(let i=-4;i<16;i++)clicks.push({t:start+i*beat,hi:i%4===0});
+ stats={perfect:0,early:0,late:0,miss:0,extra:0};streak=0;running=true;$('go').textContent='Stop';say('Count in…');
+ clearInterval(timer);timer=setInterval(()=>{while(clicks.length&&clicks[0].t<performance.now()+150){const k=clicks.shift();click(k.t,k.hi)}},25)}
+function stop(){running=false;clearInterval(timer);notes=[];$('go').textContent='Start'}
+function finish(){const total=notes.length,s=stats,hit=s.perfect+s.early+s.late,score=Math.max(0,Math.round(100*(s.perfect+.6*(s.early+s.late)-.25*s.extra)/total));
+ stop();say(`Score ${score}%. Hit ${hit} of ${total}. Perfect ${s.perfect}, early ${s.early}, late ${s.late}, extra ${s.extra}.`);if($('loop').checked)begin()}
+function hit(lane,when){
+ flash[lane]=performance.now();if(!running)return;
+ const t=when-+$('off').value;if(t<start-150)return;
+ let best=null;for(const n of notes)if(n.lane===lane&&!n.done&&Math.abs(t-n.t)<=150&&(!best||Math.abs(t-n.t)<Math.abs(t-best.t)))best=n;
+ if(!best){stats.extra++;streak=0;say('Extra hit');return}
+ best.done=true;const d=t-best.t,r=Math.abs(d)<=50?'perfect':d<0?'early':'late';stats[r]++;streak++;say(`${r.toUpperCase()}  ${Math.round(d)} ms   Streak ${streak}`)}
+function midiNote(n,when){
+ if(learning>=0){if(n in temp)return;temp[n]=learning;learning++;
+  if(learning<set().lanes.length)say('Now hit: '+set().lanes[learning]);else{store.set('map_'+mode,temp);learning=-1;say('Pads saved. Press Start.')}return}
+ const l=map()[n];if(l!==undefined)hit(l,when);else say('Unknown pad (note '+n+'). Press Set up pads.')}
+if(navigator.requestMIDIAccess)navigator.requestMIDIAccess().then(a=>{
+ const hook=()=>{const names=[];a.inputs.forEach(i=>{names.push(i.name);i.onmidimessage=ev=>{const [st,n,v]=ev.data;if((st&240)===144&&v>0){
+   if(mode==='drums'&&/keylab/i.test(i.name))return;if(mode==='pads'&&!/keylab/i.test(i.name)&&[...a.inputs.values()].some(p=>/keylab/i.test(p.name)))return;
+   const now=performance.now(),ts=ev.timeStamp;midiNote(n,ts&&Math.abs(now-ts)<1000?ts:now)}}});say(names.length?'Connected: '+names.join(', '):'No MIDI device found. Plug in by USB.')};
+ hook();a.onstatechange=hook}).catch(()=>say('MIDI access was blocked. Allow it and reload.'));
+else say('This browser has no MIDI support. Use Chrome or Edge.');
+addEventListener('keydown',ev=>{const l='asdfg'.indexOf(ev.key.toLowerCase());if(l>=0&&l<set().lanes.length&&!ev.repeat)hit(l,performance.now())});
+$('c').onpointerdown=ev=>{const b=$('c').getBoundingClientRect();hit(Math.floor((ev.clientX-b.left)/b.width*set().lanes.length),performance.now())};
+$('mode').onchange=()=>{mode=$('mode').value;stop();learning=-1;fill()};
+$('lesson').onchange=stop;
+$('bpm').oninput=()=>{$('bpmv').textContent=$('bpm').value;stop()};
+$('off').value=store.get('off')||0;$('offv').textContent=$('off').value;
+$('off').oninput=()=>{$('offv').textContent=$('off').value;store.set('off',+$('off').value)};
+$('go').onclick=()=>{running?stop():begin();$('go').blur()};
+$('learn').onclick=()=>{stop();temp={};learning=0;say('Hit once: '+set().lanes[0])};
+const g=$('c').getContext('2d');
+(function draw(){
+ const now=performance.now(),L=set().lanes,w=400/L.length,line=480;g.clearRect(0,0,400,560);
+ L.forEach((name,i)=>{g.fillStyle=now-(flash[i]||-1e9)<100?set().colors[i]:'#232532';g.fillRect(i*w+4,line-14,w-8,28);
+  g.fillStyle='#eee';g.font='16px system-ui';g.textAlign='center';g.fillText(name,i*w+w/2,530)});
+ for(const n of notes){if(n.done)continue;if(running&&!n.missed&&now-n.t>150+ +$('off').value){n.missed=true;stats.miss++;streak=0}
+  const y=line-(n.t-now)*.22;if(y<-20||y>560)continue;g.globalAlpha=n.missed?.25:1;g.fillStyle=set().colors[n.lane];g.fillRect(n.lane*w+10,y-9,w-20,18);g.globalAlpha=1}
+ if(running&&now<start){g.fillStyle='#fff';g.font='bold 80px system-ui';g.fillText(Math.min(4,Math.ceil((start-now)/(60000/+$('bpm').value))),200,240)}
+ if(running&&now>end+300)finish();
+ requestAnimationFrame(draw)})();
+fill();
+</script></body></html>
